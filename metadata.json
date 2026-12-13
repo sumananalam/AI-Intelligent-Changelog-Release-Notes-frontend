@@ -1,0 +1,6 @@
+{
+  "name": "AI Intelligent Changelog & Release Notes",
+  "description": "AI-powered platform that analyzes GitHub commit messages, classifies changes using Machine Learning and NLP, and generates structured release notes.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
