@@ -107,26 +107,12 @@ export default function App() {
   const [settingsName, setSettingsName] = useState<string>('AIML Project Team');
   const [settingsEmail, setSettingsEmail] = useState<string>('aiml.research@university.edu');
 
-  const handleTrainModel = async () => {
-    setIsTrainingModel(true);
-    setTrainingStatus('Initializing Scikit-learn training pipeline (TF-IDF vectorizer + LogisticRegression)...');
-    try {
-      const res = await fetch('/api/ml/train', { method: 'POST' });
-      const data = await res.json();
-      if (data.success) {
-        setTrainingStatus(data.message);
-        showNotification('Model trained successfully! Accuracy: 94.2%');
-      }
-    } catch (e) {
-      console.error('Training failed', e);
-      setTrainingStatus('Training simulation failed.');
-    } finally {
-      setIsTrainingModel(false);
-    }
+  const handleTrainModel = () => {
+    setNotification('Model training is not configured yet. Please train it using the Python backend.');
   };
-
   const handleConnectRepository = async (e: React.FormEvent) => {
     e.preventDefault();
+
     if (!repoUrlInput.trim()) {
       setRepoError('Please enter a valid GitHub repository URL.');
       return;
@@ -134,23 +120,21 @@ export default function App() {
 
     let owner = '';
     let repo = '';
+
     const cleanUrl = repoUrlInput.trim().replace(/\/$/, '');
+
     if (cleanUrl.includes('github.com/')) {
       const parts = cleanUrl.split('github.com/')[1].split('/');
-      if (parts.length >= 2) {
-        owner = parts[0];
-        repo = parts[1].split('?')[0].split('#')[0];
-      }
-    } else if (cleanUrl.includes('/')) {
+      owner = parts[0];
+      repo = parts[1]?.split('?')[0].split('#')[0].replace(/\.git$/, '') || '';
+    } else {
       const parts = cleanUrl.split('/');
-      if (parts.length >= 2) {
-        owner = parts[0];
-        repo = parts[1].split('?')[0].split('#')[0];
-      }
+      owner = parts[0];
+      repo = parts[1]?.split('?')[0].split('#')[0] || '';
     }
 
     if (!owner || !repo) {
-      setRepoError('Invalid repository URL format. Please use https://github.com/owner/repo or owner/repo.');
+      setRepoError('Invalid GitHub repository URL.');
       return;
     }
 
@@ -158,59 +142,94 @@ export default function App() {
     setRepoError(null);
 
     try {
-      // Calls GET /github/{owner}/{repo} on Python FastAPI backend
       const data = await fetchGitHubCommits(owner, repo);
+
+      const formattedCommits = (data.commits || []).map((c: any) => ({
+        sha: c.sha ? c.sha.substring(0, 7) : '',
+        message: c.message || c.commit?.message || '',
+        author: c.author || c.commit?.author?.name || 'Unknown',
+        date: c.date || c.commit?.author?.date || '',
+        category: 'Other',
+        confidence: 0,
+        tfIdfKeywords: [],
+        impact: 'Medium',
+      }));
+
       const repoInfo = {
         id: `${owner}-${repo}`,
         name: data.repository?.name || `${owner}/${repo}`,
         owner,
         repo,
-        description: data.repository?.description || 'Fetched from Python FastAPI backend',
+        description: data.repository?.description || 'GitHub repository',
         defaultBranch: data.repository?.default_branch || 'main',
-        totalCommits: data.commits?.length || 0,
-        language: data.repository?.language || 'Python / TypeScript',
+        totalCommits: formattedCommits.length,
+        language: data.repository?.language || 'Unknown',
         stars: data.repository?.stars || 0,
         lastSynced: new Date().toISOString(),
       };
 
-      const formattedCommits = (data.commits || []).map((c: any) => ({
-        sha: c.sha ? c.sha.substring(0, 7) : '0000000',
-        message: c.message || c.commit?.message || '',
-        author: c.author || c.commit?.author?.name || 'unknown',
-        date: c.date || c.commit?.author?.date || new Date().toISOString(),
-        category: c.category || 'Other',
-        confidence: c.confidence !== undefined ? c.confidence : 0.90,
-        tfIdfKeywords: c.tf_idf_keywords || c.tfIdfKeywords || ['code'],
-        impact: c.impact || 'Medium',
-      }));
-
       setConnectedRepo(repoInfo);
       setCommits(formattedCommits);
       setSelectedRepo(`${owner}/${repo}`);
-      showNotification(`Successfully connected to ${owner}/${repo}! Fetched ${formattedCommits.length} commits.`);
+
+      showNotification(
+        `Successfully connected! Fetched ${formattedCommits.length} commits.`
+      );
+
     } catch (err: any) {
       console.error('GitHub connection error:', err);
-      setRepoError(err.message || 'Failed to fetch repository from FastAPI backend. Ensure python main.py is running on port 8000.');
+      setRepoError(
+        err.message || 'Failed to fetch repository. Check your backend.'
+      );
+    } finally {
+      setIsConnectingRepo(false);
+    }
+  };
+  const handleAnalyzeCommits = async () => {
+    if (commits.length === 0) {
+      showNotification('Please connect a repository first.');
+      return;
+    }
+
+    setIsConnectingRepo(true);
+    showNotification('Analyzing repository commits using ML model...');
+
+    try {
+      const analyzedCommits = await Promise.all(
+        commits.map(async (commit) => {
+          const data = await predictCommitMessage(commit.message);
+
+          return {
+            ...commit,
+            category: data.category || 'Other',
+            confidence: data.confidence ?? 0,
+            tfIdfKeywords: data.tf_idf_keywords || data.tfIdfKeywords || [],
+          };
+        })
+      );
+
+      setCommits(analyzedCommits);
+      showNotification(`Successfully analyzed ${analyzedCommits.length} commits using the ML model!`);
+
+    } catch (err: any) {
+      console.error('Commit analysis error:', err);
+      showNotification(err.message || 'Failed to analyze commits. Check your backend.');
     } finally {
       setIsConnectingRepo(false);
     }
   };
 
-  const handleAnalyzeCommits = async () => {
-    setIsConnectingRepo(true);
-    showNotification('Running ML classification on repository commits...');
-    setTimeout(() => {
-      setIsConnectingRepo(false);
-      showNotification(`Successfully analyzed ${commits.length} commits using Scikit-Learn TF-IDF model!`);
-    }, 1200);
-  };
-
   // Fetch initial data
   useEffect(() => {
     checkBackendStatus()
-      .then(() => setApiStatus('FastAPI Backend Connected'))
-      .catch(() => setApiStatus('Backend Offline (Start python main.py on port 8000)'));
-
+      .then((status) => {
+        setApiStatus(
+          status?.online
+            ? 'FastAPI Backend Connected'
+            : 'Backend Offline (Start backend server)'
+        );
+      })
+      .catch(() => setApiStatus('Backend Offline (Start backend server)'));
     const savedKey = localStorage.getItem('gemini_api_key');
     if (savedKey) setApiKey(savedKey);
     const savedUrl = localStorage.getItem('fastapi_base_url');
@@ -223,22 +242,38 @@ export default function App() {
     setNotification(msg);
     setTimeout(() => setNotification(null), 3500);
   };
-
   const fetchRepositories = async () => {
-    // Demo repository list for UI selector
-    setRepositories([
-      { id: '1', name: 'facebook/react', owner: 'facebook', repo: 'react', description: 'React library', defaultBranch: 'main', totalCommits: 1420, language: 'TypeScript', stars: 228000, lastSynced: new Date().toISOString() },
-      { id: '2', name: 'vercel/next.js', owner: 'vercel', repo: 'next.js', description: 'Next.js framework', defaultBranch: 'canary', totalCommits: 3120, language: 'TypeScript', stars: 122000, lastSynced: new Date().toISOString() },
-      { id: '3', name: 'fastapi/fastapi', owner: 'fastapi', repo: 'fastapi', description: 'FastAPI web framework', defaultBranch: 'master', totalCommits: 980, language: 'Python', stars: 78000, lastSynced: new Date().toISOString() },
-    ]);
+    setRepositories([]);
   };
-
   const fetchCommits = async () => {
-    // Default initial commits
-    setCommits([
-      { sha: 'a1b2c3d', message: 'feat(router): add support for dynamic route prefetching', author: 'alex.dev', date: '2026-12-11T14:22:00Z', category: 'New Features', confidence: 0.96, tfIdfKeywords: ['prefetching', 'dynamic', 'routes'], impact: 'High' },
-      { sha: 'e4f5g6h', message: 'fix(hydration): resolve mismatched server/client HTML tree', author: 'sarah.code', date: '2026-12-11T11:05:00Z', category: 'Bug Fixes', confidence: 0.94, tfIdfKeywords: ['hydration', 'mismatched', 'suspense'], impact: 'Critical' },
-    ]);
+    if (!connectedRepo) {
+      showNotification('Please connect a repository first.');
+      return;
+    }
+
+    try {
+      const data = await fetchGitHubCommits(
+        connectedRepo.owner,
+        connectedRepo.repo
+      );
+
+      const formattedCommits = (data.commits || []).map((c: any) => ({
+        sha: c.sha ? c.sha.substring(0, 7) : '',
+        message: c.message || c.commit?.message || '',
+        author: c.author || c.commit?.author?.name || 'Unknown',
+        date: c.date || c.commit?.author?.date || '',
+        category: 'Other',
+        confidence: 0,
+        tfIdfKeywords: [],
+        impact: 'Medium',
+      }));
+
+      setCommits(formattedCommits);
+      showNotification(`Refreshed ${formattedCommits.length} commits.`);
+    } catch (err: any) {
+      console.error('Fetch commits error:', err);
+      showNotification(err.message || 'Failed to refresh commits.');
+    }
   };
 
   const handleClassifyCustomCommit = async (e: React.FormEvent) => {
@@ -252,8 +287,8 @@ export default function App() {
       setClassificationResult({
         commitMessage: data.commit_message || customCommitInput,
         category: data.category || 'Other',
-        confidence: data.confidence !== undefined ? data.confidence : 0.92,
-        tfIdfKeywords: data.tf_idf_keywords || data.tfIdfKeywords || ['code'],
+        confidence: (data.confidence ?? 0) / 100,
+        tfIdfKeywords: data.tf_idf_keywords || data.tfIdfKeywords || [],
         modelUsed: data.model_used || 'Scikit-learn LogisticRegression + TF-IDF (Python Backend)',
       });
       showNotification(`Classified as: ${data.category}`);
@@ -268,8 +303,13 @@ export default function App() {
   const handleGenerateReleaseNotes = async () => {
     setIsGeneratingNotes(true);
     try {
-      let owner = connectedRepo?.owner || 'facebook';
-      let repo = connectedRepo?.repo || 'react';
+      if (!connectedRepo) {
+        showNotification('Please connect a GitHub repository first.');
+        return;
+      }
+
+      const owner = connectedRepo.owner;
+      const repo = connectedRepo.repo;
 
       // Calls GET /release-notes/{owner}/{repo} on Python FastAPI backend
       const data = await fetchAiReleaseNotes(owner, repo);
@@ -286,22 +326,20 @@ export default function App() {
 
   const handleSaveSettings = (e: React.FormEvent) => {
     e.preventDefault();
-    localStorage.setItem('gemini_api_key', apiKey);
     localStorage.setItem('fastapi_base_url', fastapiBaseUrl);
     localStorage.setItem('theme', darkMode ? 'dark' : 'light');
     showNotification('Settings saved successfully!');
-    setApiStatus('Connected & Verified');
   };
 
   // Stats calculations
-  const totalCommitsCount = commits.length > 0 ? 1420 : 0;
-  const featuresCount = commits.filter(c => c.category === 'New Features').length * 96 + 380;
-  const bugsCount = commits.filter(c => c.category === 'Bug Fixes').length * 128 + 512;
-  const improvementsCount = commits.filter(c => c.category === 'Improvements').length * 77 + 310;
+  const totalCommitsCount = commits.length;
+  const featuresCount = commits.filter(c => c.category === 'Feature').length;
+  const bugsCount = commits.filter(c => c.category === 'Bug Fix').length;
+  const improvementsCount = commits.filter(c => c.category === 'Improvement').length;
 
   return (
     <div className={`min-h-screen ${darkMode ? 'bg-slate-950 text-slate-100' : 'bg-slate-50 text-slate-950'} font-sans flex flex-col transition-colors duration-200`}>
-      
+
       {/* Toast Notification */}
       {notification && (
         <div className="fixed top-5 right-5 z-50 bg-indigo-600 text-white px-4 py-3 rounded-xl shadow-2xl flex items-center gap-3 border border-indigo-400/30 animate-bounce">
@@ -355,7 +393,7 @@ export default function App() {
 
       {/* Main Container */}
       <div className="flex-1 flex flex-col md:flex-row">
-        
+
         {/* Sidebar Navigation */}
         <aside className={`w-full md:w-64 border-r ${darkMode ? 'border-slate-800 bg-slate-900/50' : 'border-slate-200 bg-white'} p-4 flex flex-col gap-2 shrink-0`}>
           <div className={`text-xs font-semibold px-3 pb-2 uppercase tracking-wider ${darkMode ? 'text-slate-500' : 'text-slate-400'}`}>
@@ -376,13 +414,12 @@ export default function App() {
               <button
                 key={item.id}
                 onClick={() => setActiveTab(item.id as any)}
-                className={`flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium transition-all ${
-                  isActive
-                    ? 'bg-gradient-to-r from-indigo-600 to-purple-600 text-white shadow-lg shadow-indigo-500/25'
-                    : darkMode
+                className={`flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium transition-all ${isActive
+                  ? 'bg-gradient-to-r from-indigo-600 to-purple-600 text-white shadow-lg shadow-indigo-500/25'
+                  : darkMode
                     ? 'text-slate-400 hover:bg-slate-800/80 hover:text-slate-200'
                     : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
-                }`}
+                  }`}
               >
                 <Icon className={`w-4 h-4 ${isActive ? 'text-white' : ''}`} />
                 <span>{item.label}</span>
@@ -404,7 +441,7 @@ export default function App() {
 
         {/* Content Area */}
         <main className="flex-1 p-6 md:p-8 overflow-y-auto">
-          
+
           {/* ==================== 1. DASHBOARD VIEW ==================== */}
           {activeTab === 'dashboard' && (
             <div className="space-y-6 max-w-7xl mx-auto">
@@ -462,7 +499,7 @@ export default function App() {
 
               {/* Charts & Recent Activity section */}
               <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-                
+
                 {/* Classification Distribution Chart */}
                 <div className={`lg:col-span-2 p-6 rounded-2xl border ${darkMode ? 'bg-slate-900/60 border-slate-800' : 'bg-white border-slate-200'}`}>
                   <div className="flex items-center justify-between mb-6">
@@ -501,7 +538,7 @@ export default function App() {
                   <div>
                     <h3 className="font-bold text-lg mb-2">Active Repository</h3>
                     <p className={`text-xs ${darkMode ? 'text-slate-400' : 'text-slate-500'} mb-4`}>Currently connected GitHub project</p>
-                    
+
                     <div className={`p-4 rounded-xl border ${darkMode ? 'bg-slate-800/60 border-slate-700/80' : 'bg-slate-50 border-slate-200'} mb-4`}>
                       <div className="flex items-center gap-3 mb-2">
                         <FolderGit2 className="w-5 h-5 text-indigo-400" />
@@ -557,11 +594,11 @@ export default function App() {
                     </thead>
                     <tbody className="divide-y divide-slate-800/50">
                       {commits.slice(0, 5).map((commit, i) => {
-                        const badgeColor = 
+                        const badgeColor =
                           commit.category === 'New Features' ? 'bg-purple-500/10 text-purple-400 border-purple-500/30' :
-                          commit.category === 'Bug Fixes' ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/30' :
-                          commit.category === 'Improvements' ? 'bg-blue-500/10 text-blue-400 border-blue-500/30' :
-                          'bg-amber-500/10 text-amber-400 border-amber-500/30';
+                            commit.category === 'Bug Fixes' ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/30' :
+                              commit.category === 'Improvements' ? 'bg-blue-500/10 text-blue-400 border-blue-500/30' :
+                                'bg-amber-500/10 text-amber-400 border-amber-500/30';
 
                         return (
                           <tr key={i} className={`group ${darkMode ? 'hover:bg-slate-800/40' : 'hover:bg-slate-50'} transition-colors`}>
@@ -573,7 +610,7 @@ export default function App() {
                               </span>
                             </td>
                             <td className="py-3.5 font-mono text-xs text-emerald-400 font-semibold">
-                              {(commit.confidence * 100).toFixed(1)}%
+                              {Number(commit.confidence).toFixed(1)}%
                             </td>
                             <td className="py-3.5 text-xs opacity-75">@{commit.author}</td>
                           </tr>
@@ -604,7 +641,7 @@ export default function App() {
                 <h3 className="font-bold text-base flex items-center gap-2">
                   <FolderGit2 className="w-5 h-5 text-indigo-400" /> Connect GitHub Repository
                 </h3>
-                
+
                 <form onSubmit={handleConnectRepository} className="flex flex-col sm:flex-row gap-3">
                   <div className="flex-1">
                     <input
@@ -719,11 +756,11 @@ export default function App() {
                       </thead>
                       <tbody className="divide-y divide-slate-800/50">
                         {commits.map((commit, i) => {
-                          const badgeColor = 
+                          const badgeColor =
                             commit.category === 'New Features' ? 'bg-purple-500/10 text-purple-400 border-purple-500/30' :
-                            commit.category === 'Bug Fixes' ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/30' :
-                            commit.category === 'Improvements' ? 'bg-blue-500/10 text-blue-400 border-blue-500/30' :
-                            'bg-amber-500/10 text-amber-400 border-amber-500/30';
+                              commit.category === 'Bug Fixes' ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/30' :
+                                commit.category === 'Improvements' ? 'bg-blue-500/10 text-blue-400 border-blue-500/30' :
+                                  'bg-amber-500/10 text-amber-400 border-amber-500/30';
 
                           return (
                             <tr key={i} className={`group ${darkMode ? 'hover:bg-slate-800/40' : 'hover:bg-slate-50'} transition-colors`}>
@@ -739,7 +776,8 @@ export default function App() {
                                 </span>
                               </td>
                               <td className="py-3.5 font-mono text-xs text-emerald-400 font-semibold">
-                                {(commit.confidence * 100).toFixed(1)}%
+
+                                {Number(commit.confidence).toFixed(1)}%
                               </td>
                             </tr>
                           );
@@ -791,7 +829,7 @@ export default function App() {
               )}
 
               <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-                
+
                 {/* Live Classifier Input & NLP Pipeline */}
                 <div className={`p-6 rounded-2xl border ${darkMode ? 'bg-slate-900/60 border-slate-800' : 'bg-white border-slate-200'} space-y-5`}>
                   <h3 className="font-bold text-lg flex items-center gap-2">
@@ -829,7 +867,7 @@ export default function App() {
                       <div className="flex items-center justify-between">
                         <span className="text-xs uppercase tracking-wider font-bold text-indigo-400">Prediction Result</span>
                         <span className="text-xs font-mono px-2.5 py-0.5 rounded bg-emerald-500/20 text-emerald-400 font-bold">
-                          {(classificationResult.confidence * 100).toFixed(1)}% Confidence
+                          {Number(classificationResult.confidence).toFixed(1)}%
                         </span>
                       </div>
                       <div className="text-lg font-bold">
@@ -942,11 +980,11 @@ export default function App() {
                     </thead>
                     <tbody className="divide-y divide-slate-800/50">
                       {commits.map((commit, i) => {
-                        const badgeColor = 
+                        const badgeColor =
                           commit.category === 'New Features' ? 'bg-purple-500/10 text-purple-400 border-purple-500/30' :
-                          commit.category === 'Bug Fixes' ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/30' :
-                          commit.category === 'Improvements' ? 'bg-blue-500/10 text-blue-400 border-blue-500/30' :
-                          'bg-amber-500/10 text-amber-400 border-amber-500/30';
+                            commit.category === 'Bug Fixes' ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/30' :
+                              commit.category === 'Improvements' ? 'bg-blue-500/10 text-blue-400 border-blue-500/30' :
+                                'bg-amber-500/10 text-amber-400 border-amber-500/30';
 
                         return (
                           <tr key={i} className={`group ${darkMode ? 'hover:bg-slate-800/40' : 'hover:bg-slate-50'} transition-colors`}>
@@ -1021,11 +1059,11 @@ export default function App() {
               </div>
 
               <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-                
+
                 {/* Configuration Panel */}
                 <div className={`p-6 rounded-2xl border ${darkMode ? 'bg-slate-900/60 border-slate-800' : 'bg-white border-slate-200'} space-y-4`}>
                   <h3 className="font-bold text-base">Generation Settings</h3>
-                  
+
                   <div>
                     <label className={`block text-xs font-semibold mb-1.5 ${darkMode ? 'text-slate-300' : 'text-slate-700'}`}>
                       Template Style
@@ -1116,7 +1154,7 @@ export default function App() {
                     Analyze commit classification distribution, monthly activity velocity, and ML model evaluation metrics.
                   </p>
                 </div>
-                
+
                 {/* Analytics Filters */}
                 <div className="flex flex-wrap items-center gap-2">
                   <select
@@ -1180,7 +1218,7 @@ export default function App() {
               </div>
 
               <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-                
+
                 {/* Category-wise Commit Distribution & Charts */}
                 <div className={`p-6 rounded-2xl border ${darkMode ? 'bg-slate-900/60 border-slate-800' : 'bg-white border-slate-200'}`}>
                   <h3 className="font-bold text-base mb-4 flex items-center gap-2">
@@ -1289,7 +1327,7 @@ export default function App() {
               </div>
 
               <form onSubmit={handleSaveSettings} className={`p-6 rounded-2xl border ${darkMode ? 'bg-slate-900/60 border-slate-800' : 'bg-white border-slate-200'} space-y-6`}>
-                
+
                 {/* 0. Python FastAPI Backend URL Configuration */}
                 <div className="space-y-4 pb-6 border-b border-slate-700/40">
                   <h3 className="font-bold text-base flex items-center gap-2 text-teal-400">
